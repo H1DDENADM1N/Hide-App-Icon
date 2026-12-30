@@ -1,0 +1,17 @@
+# Signing material: NEVER commit private keys or passwords
+*.keystore
+*.jks
+*.p12
+*.pfx
+keystore.properties
+signing.properties
+
+# Build output / APKs are published through GitHub Releases, not committed
+module/build/
+*.idsig
+*.apk
+
+# Local analysis / tooling / logs
+_analysis/
+*.log
+.workbuddy/
