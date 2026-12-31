@@ -64,6 +64,30 @@ public class ConfigActivity extends Activity implements App.ServiceListener {
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         homePackage = resolveHomePackage();
+        // adb-driven test harness (forwarded by the launcher secret-code receiver):
+        // android_secret_code://<code> with --es harness_pkg <package> --es harness_op hide|unhide|state
+        Intent launch = getIntent();
+        android.util.Log.i("HideIcon", "config onCreate: extras="
+                + (launch.getExtras() == null ? "null"
+                        : java.util.Arrays.toString(launch.getExtras().keySet().toArray(new String[0])))
+                + " harness_pkg=" + launch.getStringExtra("harness_pkg"));
+        if (launch != null && launch.getStringExtra("harness_pkg") != null) {
+            String harnessPkg = launch.getStringExtra("harness_pkg");
+            String harnessOp = launch.getStringExtra("harness_op");
+            if (harnessOp == null || harnessOp.isEmpty()) {
+                harnessOp = "state";
+            }
+            String result;
+            try {
+                result = TestHarnessActivity.runHarness(this, harnessPkg, harnessOp);
+            } catch (Throwable t) {
+                result = "error: " + t;
+            }
+            android.util.Log.i("HideIcon", "test-harness: " + harnessPkg + ": " + result);
+            Toast.makeText(this, harnessPkg + ": " + result, Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
         buildUi();
         loadApps();
         adapter = new AppAdapter();
@@ -107,7 +131,7 @@ public class ConfigActivity extends Activity implements App.ServiceListener {
         root.addView(title);
 
         TextView hint = new TextView(this);
-        hint.setText("勾选要隐藏的应用后点右下角“应用”。隐藏后该应用在桌面、抽屉、文件夹和搜索中均不显示；应用本身仍保持安装。取消隐藏并应用后，图标会回到抽屉（不会回到原桌面位置）。");
+        hint.setText("勾选要隐藏的应用后点右下角“应用”。隐藏后该应用在桌面、抽屉、文件夹和搜索中均不显示；应用本身仍保持安装。取消隐藏并应用后，图标会回到抽屉（不会回到原桌面位置）；如需保留快捷方式/小部件或还原原位，请进入下方「实验性功能」开启对应开关。\n\n本页没有桌面图标：可随时在拨号盘输入 *#*#44332774266#*#* 回到这里（44332774266 = 九键拼音 HideAppIcon）。");
         hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         hint.setAlpha(0.65f);
         hint.setPadding(0, 0, 0, dp(8));
@@ -117,6 +141,14 @@ public class ConfigActivity extends Activity implements App.ServiceListener {
         serviceView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         serviceView.setPadding(0, 0, 0, dp(8));
         root.addView(serviceView);
+
+        TextView expEntry = new TextView(this);
+        expEntry.setText("实验性功能 ›");
+        expEntry.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        expEntry.setPadding(0, dp(2), 0, dp(12));
+        expEntry.setOnClickListener(v ->
+                startActivity(new Intent(this, ExperimentalActivity.class)));
+        root.addView(expEntry);
 
         searchView = new EditText(this);
         searchView.setHint("搜索应用名称或包名");
@@ -332,7 +364,7 @@ public class ConfigActivity extends Activity implements App.ServiceListener {
         if (toHide.contains("com.android.settings") || toHide.contains("com.android.systemui")) {
             new AlertDialog.Builder(this)
                     .setTitle("确认隐藏系统应用")
-                    .setMessage("你勾选了“设置”或“系统界面”。隐藏后它们在桌面/抽屉里将不可见，需要输入 *#*#44332774266#*#* 回到本页面才能取消隐藏。继续吗？")
+                    .setMessage("你勾选了“设置”或“系统界面”。隐藏后它们在桌面/抽屉里将不可见，需要输入 *#*#44332774266#*#*（九键拼音 HideAppIcon）回到本页面才能取消隐藏。继续吗？")
                     .setNegativeButton("取消", null)
                     .setPositiveButton("继续", (d, w) -> applyHidden(service, toHide))
                     .show();
@@ -357,7 +389,27 @@ public class ConfigActivity extends Activity implements App.ServiceListener {
         final String home = homePackage;
         // The hooked launcher process also listens for remote preference changes and
         // restarts itself. Root force-stop is attempted first as an extra guarantee.
+        // Additionally, an explicit apply broadcast nudges the launcher process: on
+        // some OEM skins the remote-preference change callback is lost or delayed,
+        // and the experimental adapter ops must run before the restart.
         new Thread(() -> {
+            try {
+                Intent apply = new Intent("io.github.h1ddenadm1n.hideicon.action.APPLY");
+                apply.setPackage(home);
+                // Carry the new set explicitly: the launcher-side remote prefs cache
+                // may not have been refreshed by LSPosed yet when the broadcast arrives.
+                apply.putStringArrayListExtra("hidden_set",
+                        new java.util.ArrayList<>(toHide));
+                sendBroadcast(apply);
+            } catch (Throwable ignored) {
+            }
+            try {
+                // Give the in-launcher adapter ops time to finish before the
+                // optional root force-stop backup (the launcher kills itself
+                // right after its ops complete anyway).
+                Thread.sleep(2000);
+            } catch (InterruptedException ignored) {
+            }
             if (home != null) {
                 RootUtil.forceStop(home);
             }

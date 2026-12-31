@@ -41,6 +41,25 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".ExperimentalActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:label="@string/exp_title" />
+
+        <!-- adb-driven test harness: am start with extras pkg <package> and op hide/unhide/state -->
+        <activity
+            android:name=".TestHarnessActivity"
+            android:excludeFromRecents="true"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- adb-driven test harness: am broadcast -n io.github.h1ddenadm1n.hideicon/.TestReceiver
+             with extras pkg <package> and op hide/unhide/state -->
+        <receiver
+            android:name=".TestReceiver"
+            android:exported="true" />
+
         <receiver
             android:name=".SecretCodeReceiver"
             android:exported="true">

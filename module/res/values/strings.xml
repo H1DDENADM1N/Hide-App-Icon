@@ -3,4 +3,5 @@
     <string name="app_name">隐藏桌面图标</string>
     <string name="app_desc">通过 LSPosed 隐藏桌面应用图标（libxposed API 102）。在拨号盘手动输入 *#*#44332774266#*#* 进入配置。</string>
     <string name="config_title">隐藏桌面图标</string>
+    <string name="exp_title">隐藏桌面图标 · 实验性功能</string>
 </resources>
