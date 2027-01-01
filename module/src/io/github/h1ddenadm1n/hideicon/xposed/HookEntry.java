@@ -142,9 +142,24 @@ public class HookEntry extends XposedModule {
                         // their "verify applications" repair enumerates launcher
                         // activities from this very call and re-adds deleted icons to
                         // the workspace when it finds enabled apps without rows.
+                        //
+                        // Oplus (ColorOS 16) has a comparable repair flow: on a package
+                        // change followed by the launcher leaving the foreground it
+                        // enumerates launchable activities and fills every enabled app
+                        // that has no workspace row back onto the desktop. That
+                        // enumeration calls getActivityList(null, user); exempting the
+                        // all-packages query made every hidden package look enabled and
+                        // launchable, so the launcher re-added icon rows for ALL of them
+                        // at once (they became visible again until the next process
+                        // start re-ran startup reconciliation). Keep the exemption
+                        // strictly for per-package lookups (workspace rows resolving
+                        // their target component); never for the all-packages list.
+                        Object pkgArg = chain.getArg(0);
+                        boolean allPackagesQuery = !(pkgArg instanceof String);
                         boolean workspaceContext = !a.isEmpty()
                                 && shortcutPreservationLoader()
                                 && calledFromWorkspaceLoading();
+                        boolean exemptionUsed = false;
                         List<?> source = (List<?>) result;
                         List<Object> filtered = new ArrayList<>(source.size());
                         int removed = 0;
@@ -154,10 +169,12 @@ public class HookEntry extends XposedModule {
                                 if (cn != null && h.contains(cn.getPackageName())) {
                                     // Exp A active for this package: keep its launcher
                                     // activities visible to workspace/folder validation
-                                    // (loader context) so shortcut rows survive, but keep
-                                    // filtering the all-apps (drawer) construction path.
-                                    if (workspaceContext) {
+                                    // (loader context, per-package query) so shortcut
+                                    // rows survive, but keep filtering the all-apps
+                                    // (drawer) construction and missing-apps repair paths.
+                                    if (workspaceContext && !allPackagesQuery) {
                                         filtered.add(item);
+                                        exemptionUsed = true;
                                         continue;
                                     }
                                     removed++;
@@ -165,6 +182,9 @@ public class HookEntry extends XposedModule {
                                 }
                             }
                             filtered.add(item);
+                        }
+                        if (exemptionUsed) {
+                            logExemptionOnce(String.valueOf(pkgArg));
                         }
                         if (removed > 0) {
                             logFiltered("getActivityList", removed, source.size());
@@ -538,11 +558,12 @@ public class HookEntry extends XposedModule {
                     .setExceptionMode(ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         try {
-                            if ("favorites".equals(chain.getArg(0))) {
+                            Object tableArg = chain.getArg(0);
+                            if (isGuardedFavoritesTable(tableArg)) {
                                 String blocked = hiddenTypeZeroRowPackage(chain.getArg(2));
                                 if (blocked != null) {
                                     Log.i(TAG, "blocked favorites re-add of icon row for hidden "
-                                            + blocked);
+                                            + blocked + " (table " + tableArg + ")");
                                     if (favTraceLeft.getAndDecrement() > 0) {
                                         Log.i(TAG, Log.getStackTraceString(
                                                 new Throwable("blocked-insert-caller")));
@@ -550,8 +571,8 @@ public class HookEntry extends XposedModule {
                                     return Long.valueOf(-1);
                                 }
                                 if (favTraceLeft.getAndDecrement() > 0) {
-                                    Log.i(TAG, "favorites INSERT trace values="
-                                            + describeContentValues(chain.getArg(2))
+                                    Log.i(TAG, "favorites INSERT trace table=" + tableArg
+                                            + " values=" + describeContentValues(chain.getArg(2))
                                             + "\n" + Log.getStackTraceString(
                                                     new Throwable("insert-caller")));
                                 }
@@ -567,12 +588,22 @@ public class HookEntry extends XposedModule {
                     .setExceptionMode(ExceptionMode.PROTECTIVE)
                     .intercept(chain -> {
                         try {
-                            if ("favorites".equals(chain.getArg(0))
-                                    && favTraceLeft.getAndDecrement() > 0) {
-                                Log.i(TAG, "favorites UPDATE trace values="
-                                        + describeContentValues(chain.getArg(1))
-                                        + "\n" + Log.getStackTraceString(
-                                                new Throwable("update-caller")));
+                            Object tableArg = chain.getArg(0);
+                            if (isGuardedFavoritesTable(tableArg)) {
+                                // A row inserted without itemType (or rewritten later) must
+                                // not turn into a hidden package's icon row either.
+                                String blocked = hiddenTypeZeroRowPackage(chain.getArg(1));
+                                if (blocked != null) {
+                                    Log.i(TAG, "blocked favorites update to icon row for hidden "
+                                            + blocked + " (table " + tableArg + ")");
+                                    return Integer.valueOf(0);
+                                }
+                                if (favTraceLeft.getAndDecrement() > 0) {
+                                    Log.i(TAG, "favorites UPDATE trace table=" + tableArg
+                                            + " values=" + describeContentValues(chain.getArg(1))
+                                            + "\n" + Log.getStackTraceString(
+                                                    new Throwable("update-caller")));
+                                }
                             }
                         } catch (Throwable ignored) {
                         }
@@ -582,6 +613,24 @@ public class HookEntry extends XposedModule {
         } catch (Throwable t) {
             log(Log.WARN, TAG, "favorites write guard unavailable: " + t);
         }
+    }
+
+    /**
+     * Favorites-like tables the icon-row write guard protects. Flyme/AOSP launchers
+     * store rows in {@code favorites}; Oplus (ColorOS 16) keeps the same schema in
+     * {@code singledesktopitems} (queried/written through OplusFavoritesProvider /
+     * FacadeProvider). The guard used to match only "favorites", so on Oplus the
+     * launcher's missing-apps repair could insert icon rows for hidden packages
+     * unchecked.
+     */
+    private static boolean isGuardedFavoritesTable(Object table) {
+        if (!(table instanceof String)) {
+            return false;
+        }
+        String name = ((String) table).toLowerCase(java.util.Locale.ROOT);
+        return "favorites".equals(name)
+                || "singledesktopitems".equals(name)
+                || "singledesktopitems_draw".equals(name);
     }
 
     /**
@@ -769,6 +818,12 @@ public class HookEntry extends XposedModule {
     private void logFiltered(String api, int removed, int total) {
         if (loggedApis.add(api)) {
             log(Log.INFO, TAG, "filtered " + removed + "/" + total + " via " + api);
+        }
+    }
+
+    private void logExemptionOnce(String pkg) {
+        if (loggedApis.add("workspace-exemption")) {
+            log(Log.INFO, TAG, "getActivityList workspace exemption (per-package query): " + pkg);
         }
     }
 }

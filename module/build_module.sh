@@ -3,8 +3,8 @@
 set -e
 cd "$(dirname "$0")"
 
-VERSION_CODE=4
-VERSION_NAME=1.3
+VERSION_CODE=5
+VERSION_NAME=1.3.1
 APK_NAME="hideicon-${VERSION_NAME}.apk"
 
 if [ -n "$JAVA_HOME" ]; then
